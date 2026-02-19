@@ -1,0 +1,492 @@
+harness:
+  metadata:
+    name: "task-harness-v3-upgrade"
+    description: "Upgrade Task Harness plugin to v3.0 with comprehensive validation"
+    version: "3.0.0"
+
+  global_config:
+    max_iterations_per_task: 25
+    retry_policy:
+      max_retries: 2
+      backoff_strategy: exponential
+      base_delay_seconds: 30
+    workflow: ralph-loop
+    on_task_complete:
+      auto_commit: true
+      commit_message_template: "feat(task-harness): {task_name}"
+
+  tasks:
+    # =========================================================================
+    # PHASE 1: CRITICAL VALIDATION FIXES
+    # =========================================================================
+
+    - id: "fix-stop-hook-formatting"
+      name: "Fix stop-hook line 105 formatting"
+      phase: implementation
+      objective: |
+        Fix the formatting issue on line 105 of task-harness-stop-hook.sh where
+        multiple statements are concatenated on a single line. Split into proper
+        multi-line format with correct indentation.
+      constraints:
+        must_use:
+          - "Proper bash indentation (2 spaces)"
+          - "One statement per line"
+        must_not_use:
+          - "Semicolons to separate statements on same line"
+        scope: "hooks/task-harness-stop-hook.sh line 105 only"
+      hints:
+        relevant_files:
+          - "hooks/task-harness-stop-hook.sh"
+        suggested_approach: |
+          Read line 105, identify all statements, reformat with proper newlines
+      success_criteria:
+        required_changes:
+          - "local next_index"
+          - "if \\[\\[ \\$next_index -ge \\$total_tasks \\]\\]"
+        validation_command: "bash -n hooks/task-harness-stop-hook.sh"
+      completion_detection:
+        method: hybrid
+        promise_text: "STOP_HOOK_FORMATTED"
+
+    - id: "add-validation-error-storage"
+      name: "Add validation error storage functions"
+      phase: implementation
+      depends_on: ["fix-stop-hook-formatting"]
+      objective: |
+        Add helper functions to store validation errors in task state:
+        1. store_validation_error(task_index, check_type, message) - stores individual errors
+        2. store_validation_summary(task_index, passed, failed_checks) - stores summary
+        3. store_test_result(task_index, command, exit_code, output) - stores test results
+
+        These should update the task's state with validationErrors array and
+        lastValidationSummary object.
+      constraints:
+        must_use:
+          - "jq for JSON manipulation"
+          - "Atomic file updates with .tmp pattern"
+          - "Proper JSON escaping for messages"
+        must_not_use:
+          - "String concatenation for JSON"
+          - "eval for JSON construction"
+        scope: "hooks/task-harness-stop-hook.sh - add new section after logging functions"
+      hints:
+        relevant_files:
+          - "hooks/task-harness-stop-hook.sh"
+        suggested_approach: |
+          Add a new section "VALIDATION ERROR STORAGE" with the three functions.
+          Use jq's --arg for safe string escaping.
+      success_criteria:
+        required_changes:
+          - "store_validation_error"
+          - "store_validation_summary"
+          - "store_test_result"
+          - "validationErrors"
+        validation_command: "bash -n hooks/task-harness-stop-hook.sh && grep -q 'store_validation_error' hooks/task-harness-stop-hook.sh"
+      completion_detection:
+        method: hybrid
+        promise_text: "ERROR_STORAGE_ADDED"
+
+    - id: "implement-validate-required-files"
+      name: "Implement validate_required_files function"
+      phase: implementation
+      depends_on: ["add-validation-error-storage"]
+      objective: |
+        Implement validate_required_files() function that:
+        1. Reads required_files array from task's success_criteria
+        2. Checks each file exists relative to PROJECT_ROOT
+        3. Logs DEBUG for found files, ERROR for missing
+        4. Calls store_validation_error for any missing files
+        5. Returns 0 if all exist, 1 if any missing
+      constraints:
+        must_use:
+          - "jq to extract required_files array"
+          - "Bash array for tracking missing files"
+          - "log function for output"
+          - "store_validation_error for failures"
+        must_not_use:
+          - "find command (use test -e instead)"
+        scope: "hooks/task-harness-stop-hook.sh - add in SUCCESS CRITERIA VALIDATION section"
+      hints:
+        relevant_files:
+          - "hooks/task-harness-stop-hook.sh"
+        suggested_approach: |
+          Create new section "SUCCESS CRITERIA VALIDATION" before the existing
+          "Validation" section. Use while read loop to iterate files.
+      success_criteria:
+        required_changes:
+          - "validate_required_files"
+          - "SUCCESS CRITERIA VALIDATION"
+          - "Required file missing"
+          - "Required file exists"
+        validation_command: "bash -n hooks/task-harness-stop-hook.sh && grep -q 'validate_required_files' hooks/task-harness-stop-hook.sh"
+      completion_detection:
+        method: hybrid
+        promise_text: "REQUIRED_FILES_IMPLEMENTED"
+
+    - id: "implement-validate-required-changes"
+      name: "Implement validate_required_changes function"
+      phase: implementation
+      depends_on: ["implement-validate-required-files"]
+      objective: |
+        Implement validate_required_changes() function that:
+        1. Reads required_changes array from task's success_criteria
+        2. Uses grep -rq to search for each pattern in PROJECT_ROOT
+        3. Limits search to code files: *.js, *.ts, *.py, *.rb, *.go, *.java
+        4. Logs results and stores errors for missing patterns
+        5. Returns 0 if all found, 1 if any missing
+      constraints:
+        must_use:
+          - "grep -rq for recursive quiet search"
+          - "--include patterns for file types"
+          - "store_validation_error for failures"
+        must_not_use:
+          - "ripgrep (may not be installed)"
+          - "find with exec"
+        scope: "hooks/task-harness-stop-hook.sh - add after validate_required_files"
+      hints:
+        relevant_files:
+          - "hooks/task-harness-stop-hook.sh"
+      success_criteria:
+        required_changes:
+          - "validate_required_changes"
+          - "Required change pattern not found"
+          - "Required change pattern found"
+          - "grep -rq"
+        validation_command: "bash -n hooks/task-harness-stop-hook.sh"
+      completion_detection:
+        method: hybrid
+        promise_text: "REQUIRED_CHANGES_IMPLEMENTED"
+
+    - id: "implement-validate-tests"
+      name: "Implement validate_tests_must_pass function"
+      phase: implementation
+      depends_on: ["implement-validate-required-changes"]
+      objective: |
+        Implement validate_tests_must_pass() function that:
+        1. Reads tests_must_pass from success_criteria (supports both string and object)
+        2. If object, extracts .command and .timeout_seconds (default 300)
+        3. Runs command with timeout in PROJECT_ROOT
+        4. Captures output and exit code
+        5. Calls store_test_result to save results
+        6. Returns exit code (0=pass, non-zero=fail)
+      constraints:
+        must_use:
+          - "timeout command for execution limit"
+          - "bash -c for command execution (not eval)"
+          - "store_test_result for recording"
+        must_not_use:
+          - "eval for command execution"
+        scope: "hooks/task-harness-stop-hook.sh - add after validate_required_changes"
+      hints:
+        relevant_files:
+          - "hooks/task-harness-stop-hook.sh"
+        suggested_approach: |
+          Handle both string format (just command) and object format
+          {command: "...", timeout_seconds: N} for tests_must_pass field.
+      success_criteria:
+        required_changes:
+          - "validate_tests_must_pass"
+          - "timeout"
+          - "store_test_result"
+          - "Tests passed"
+          - "Tests failed"
+        validation_command: "bash -n hooks/task-harness-stop-hook.sh"
+      completion_detection:
+        method: hybrid
+        promise_text: "TESTS_VALIDATION_IMPLEMENTED"
+
+    - id: "implement-validate-lint-types"
+      name: "Implement validate_lint and validate_types functions"
+      phase: implementation
+      depends_on: ["implement-validate-tests"]
+      objective: |
+        Implement two functions:
+
+        1. validate_lint(task_index):
+           - Read lint config from success_criteria.lint
+           - If command specified, run with timeout
+           - Store errors on failure
+           - Return exit code
+
+        2. validate_types(task_index):
+           - Read typecheck config from success_criteria.typecheck
+           - If command specified, run with timeout
+           - Store errors on failure
+           - Return exit code
+
+        Both should gracefully handle missing configuration (return 0).
+      constraints:
+        must_use:
+          - "timeout command"
+          - "bash -c for execution"
+          - "store_validation_error"
+        scope: "hooks/task-harness-stop-hook.sh - add after validate_tests_must_pass"
+      success_criteria:
+        required_changes:
+          - "validate_lint"
+          - "validate_types"
+          - "success_criteria.lint"
+          - "success_criteria.typecheck"
+        validation_command: "bash -n hooks/task-harness-stop-hook.sh"
+      completion_detection:
+        method: hybrid
+        promise_text: "LINT_TYPES_IMPLEMENTED"
+
+    - id: "update-run-validation-pipeline"
+      name: "Update run_validation to call all checks"
+      phase: implementation
+      depends_on: ["implement-validate-lint-types"]
+      objective: |
+        Refactor the existing run_validation() function to:
+        1. Call validate_required_files first
+        2. Call validate_required_changes second
+        3. Call validate_tests_must_pass third
+        4. Call validate_lint fourth
+        5. Call validate_types fifth
+        6. Call existing validation command last (rename to run_validation_command)
+        7. Track all failures in an array
+        8. Call store_validation_summary with results
+        9. Return 0 only if ALL pass, 1 if any fail
+
+        Rename existing validation logic to run_validation_command() as a helper.
+      constraints:
+        must_use:
+          - "Bash array for tracking failures"
+          - "All new validation functions"
+          - "store_validation_summary"
+        must_not_use:
+          - "Early return on first failure (run all checks)"
+        scope: "hooks/task-harness-stop-hook.sh - refactor Validation section"
+      hints:
+        suggested_approach: |
+          Rename current run_validation to run_validation_command.
+          Create new run_validation that orchestrates all checks.
+      success_criteria:
+        required_changes:
+          - "run_validation_command"
+          - "validate_required_files"
+          - "validate_required_changes"
+          - "validate_tests_must_pass"
+          - "validate_lint"
+          - "validate_types"
+          - "all_passed"
+          - "store_validation_summary"
+        validation_command: "bash -n hooks/task-harness-stop-hook.sh"
+      completion_detection:
+        method: hybrid
+        promise_text: "VALIDATION_PIPELINE_UPDATED"
+
+    # =========================================================================
+    # PHASE 2: SETUP SCRIPT IMPROVEMENTS
+    # =========================================================================
+
+    - id: "add-input-sanitization"
+      name: "Add input sanitization to setup script"
+      phase: implementation
+      depends_on: ["update-run-validation-pipeline"]
+      objective: |
+        Add input sanitization functions to setup-task-harness.sh:
+        1. sanitize_session_id() - only allow alphanumeric, dash, underscore
+        2. sanitize_task_id() - only allow alphanumeric, dash, underscore, dot
+        3. Apply sanitization to SESSION_ID before use
+        4. Apply sanitization when parsing task IDs from YAML
+      constraints:
+        must_use:
+          - "tr -cd for character filtering"
+          - "Functions for reusability"
+        scope: "scripts/setup-task-harness.sh"
+      success_criteria:
+        required_changes:
+          - "sanitize_session_id"
+          - "sanitize_task_id"
+          - "tr -cd"
+        validation_command: "bash -n scripts/setup-task-harness.sh"
+      completion_detection:
+        method: hybrid
+        promise_text: "SANITIZATION_ADDED"
+
+    - id: "add-dependency-validation"
+      name: "Add dependency graph validation"
+      phase: implementation
+      depends_on: ["add-input-sanitization"]
+      objective: |
+        Add validate_dependency_graph() function to setup-task-harness.sh that:
+        1. Extracts all task IDs from the tasks JSON
+        2. For each task, checks that all depends_on references exist
+        3. Performs cycle detection using DFS algorithm
+        4. Returns error if invalid references or cycles found
+        5. Call this after parsing tasks, before creating state file
+      constraints:
+        must_use:
+          - "jq for JSON extraction"
+          - "DFS-based cycle detection"
+          - "Clear error messages with task IDs"
+        scope: "scripts/setup-task-harness.sh"
+      hints:
+        suggested_approach: |
+          Implement simple cycle detection: mark visited, track recursion stack,
+          cycle exists if we visit a node already in recursion stack.
+      success_criteria:
+        required_changes:
+          - "validate_dependency_graph"
+          - "Circular dependency"
+          - "Invalid dependency"
+          - "dependsOn"
+        validation_command: "bash -n scripts/setup-task-harness.sh"
+      completion_detection:
+        method: hybrid
+        promise_text: "DEPENDENCY_VALIDATION_ADDED"
+
+    - id: "parse-new-schema-fields"
+      name: "Parse new YAML schema fields in setup"
+      phase: implementation
+      depends_on: ["add-dependency-validation"]
+      objective: |
+        Update setup-task-harness.sh to parse the new v3.0 schema fields:
+        1. success_criteria.lint.command and lint.timeout_seconds
+        2. success_criteria.typecheck.command and typecheck.timeout_seconds
+        3. success_criteria.tests_must_pass.timeout_seconds (if object format)
+        4. global_config.quality_gates settings
+
+        Add these to the task JSON objects in state file.
+      constraints:
+        must_use:
+          - "yq for YAML parsing"
+          - "jq for JSON construction"
+          - "Default values for optional fields"
+        scope: "scripts/setup-task-harness.sh - TASKS_JSON construction"
+      success_criteria:
+        required_changes:
+          - "lint"
+          - "typecheck"
+          - "timeout_seconds"
+          - "quality_gates"
+        validation_command: "bash -n scripts/setup-task-harness.sh"
+      completion_detection:
+        method: hybrid
+        promise_text: "NEW_FIELDS_PARSED"
+
+    # =========================================================================
+    # PHASE 3: QUALITY GATE SCRIPT
+    # =========================================================================
+
+    - id: "create-quality-gate-script"
+      name: "Create quality-gate.sh orchestration script"
+      phase: implementation
+      depends_on: ["parse-new-schema-fields"]
+      objective: |
+        Create scripts/quality-gate.sh that provides:
+        1. Standalone quality gate runner (can be called independently)
+        2. run_quality_gates(task_index, state_file) main function
+        3. Individual gate runners with timeout support
+        4. Summary output showing passed/failed/skipped counts
+        5. Detailed failure output for debugging
+
+        This script can be sourced by stop-hook or run standalone.
+      constraints:
+        must_use:
+          - "set -uo pipefail"
+          - "Configurable timeouts via environment"
+          - "jq for state file reading"
+          - "Clear summary output"
+        scope: "scripts/quality-gate.sh (new file)"
+      hints:
+        relevant_files:
+          - "UPGRADE-PLAN.md"
+        suggested_approach: |
+          Reference the quality-gate.sh example in UPGRADE-PLAN.md Phase 2.1
+      success_criteria:
+        required_files:
+          - "scripts/quality-gate.sh"
+        required_changes:
+          - "run_quality_gates"
+          - "QUALITY GATE SUMMARY"
+        validation_command: "bash -n scripts/quality-gate.sh"
+      completion_detection:
+        method: hybrid
+        promise_text: "QUALITY_GATE_SCRIPT_CREATED"
+
+    # =========================================================================
+    # PHASE 4: DOCUMENTATION
+    # =========================================================================
+
+    - id: "update-yaml-schema-docs"
+      name: "Update YAML schema documentation"
+      phase: documentation
+      depends_on: ["create-quality-gate-script"]
+      objective: |
+        Update docs/yaml-schema.md to document v3.0 changes:
+        1. Add "Quality Gates (v3.0)" section explaining the validation pipeline
+        2. Document new success_criteria fields: lint, typecheck with examples
+        3. Document tests_must_pass object format with timeout_seconds
+        4. Add validation order explanation
+        5. Add examples showing all quality gate configurations
+        6. Update version references to 3.0
+      constraints:
+        must_use:
+          - "Clear markdown formatting"
+          - "YAML code examples"
+          - "Tables for field documentation"
+        scope: "docs/yaml-schema.md"
+      success_criteria:
+        required_changes:
+          - "Quality Gates"
+          - "v3.0"
+          - "lint:"
+          - "typecheck:"
+          - "timeout_seconds"
+        validation_command: "test -f docs/yaml-schema.md"
+      completion_detection:
+        method: hybrid
+        promise_text: "SCHEMA_DOCS_UPDATED"
+
+    - id: "update-plugin-version"
+      name: "Update plugin version to 3.0.0"
+      phase: documentation
+      depends_on: ["update-yaml-schema-docs"]
+      objective: |
+        Update version references across the plugin:
+        1. .claude-plugin/plugin.json - version to "3.0.0"
+        2. README.md - update version mentions and add v3.0 features section
+        3. hooks/task-harness-stop-hook.sh - update version comment if present
+        4. scripts/setup-task-harness.sh - update schema version to "3.0"
+      constraints:
+        scope: "Version references in plugin files"
+      success_criteria:
+        required_changes:
+          - "3.0.0"
+          - "version"
+      completion_detection:
+        method: promise
+        promise_text: "VERSION_UPDATED"
+
+    - id: "final-validation"
+      name: "Final validation and syntax check"
+      phase: testing
+      depends_on: ["update-plugin-version"]
+      objective: |
+        Perform final validation of all changes:
+        1. Run bash -n on all .sh files to check syntax
+        2. Verify all new functions exist in stop-hook
+        3. Verify setup script parses correctly
+        4. Check that quality-gate.sh is executable
+        5. Verify documentation files exist and have content
+      constraints:
+        must_use:
+          - "bash -n for syntax checking"
+          - "grep to verify function presence"
+      success_criteria:
+        validation_command: |
+          bash -n hooks/task-harness-stop-hook.sh && \
+          bash -n scripts/setup-task-harness.sh && \
+          bash -n scripts/quality-gate.sh && \
+          grep -q 'validate_required_files' hooks/task-harness-stop-hook.sh && \
+          grep -q 'validate_required_changes' hooks/task-harness-stop-hook.sh && \
+          grep -q 'validate_tests_must_pass' hooks/task-harness-stop-hook.sh && \
+          grep -q 'validate_lint' hooks/task-harness-stop-hook.sh && \
+          grep -q 'validate_types' hooks/task-harness-stop-hook.sh && \
+          grep -q 'store_validation_error' hooks/task-harness-stop-hook.sh && \
+          grep -q 'run_quality_gates' scripts/quality-gate.sh
+      completion_detection:
+        method: validation
+        promise_text: "UPGRADE_COMPLETE"

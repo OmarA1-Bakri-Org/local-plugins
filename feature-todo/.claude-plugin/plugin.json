@@ -1,0 +1,19 @@
+{
+  "name": "feature-todo",
+  "version": "2.2.0",
+  "description": "Feature implementation workflow with Serena MCP, 12-stage process, Ralph Wiggum loops, and anti-duplication checks",
+  "author": {
+    "name": "Omar Al-Bakri",
+    "email": "omar@rtgs.global"
+  },
+  "license": "MIT",
+  "keywords": [
+    "feature-workflow",
+    "implementation",
+    "serena-mcp",
+    "anti-duplication",
+    "12-stage",
+    "ralph-wiggum",
+    "todo-tracking"
+  ]
+}

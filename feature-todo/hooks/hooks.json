@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "SlashCommand",
+        "hooks": [
+          {
+            "type": "prompt",
+            "prompt": "If the command is /feature-todo:implement or /feature-todo:stage, verify dependencies:\n\n1. Check if ralph-wiggum plugin is available by looking for /ralph-loop command\n2. Check if Serena MCP is configured by testing mcp__serena__activate_project\n\nIf ralph-wiggum missing:\n- Warn: 'ralph-wiggum plugin not found. Install with: /plugin install ralph-wiggum@claude-plugins-official'\n- Continue with manual workflow fallback\n\nIf Serena missing:\n- Warn: 'Serena MCP not configured. Code search will use Grep/Glob fallback.'\n- Continue with fallback\n\nDo NOT block execution - just warn and continue with fallbacks."
+          }
+        ]
+      }
+    ]
+  }
+}

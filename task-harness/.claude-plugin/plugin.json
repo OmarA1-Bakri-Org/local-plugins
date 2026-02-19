@@ -1,0 +1,8 @@
+{
+  "name": "task-harness",
+  "version": "3.0.0",
+  "description": "Sequential task execution harness with quality gates for development workflows",
+  "author": {
+    "name": "RTGS Sales Automation"
+  }
+}

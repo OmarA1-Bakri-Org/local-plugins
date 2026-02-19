@@ -1,0 +1,10 @@
+{
+  "name": "task-harness",
+  "version": "2.0.0",
+  "description": "Sequential task execution harness for development workflows",
+  "author": {
+    "name": "RTGS Sales Automation"
+  },
+  "skills": "./skills/",
+  "hooks": "./hooks/hooks.json"
+}

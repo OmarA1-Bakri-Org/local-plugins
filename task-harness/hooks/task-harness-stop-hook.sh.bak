@@ -1,0 +1,683 @@
+#!/bin/bash
+# Task Harness Stop Hook
+# Detects task completion and advances to next task by updating ralph-loop state
+# Works in coordination with ralph-loop plugin
+# Supports DYNAMIC PLANNING - builds prompts from objectives at runtime
+# Supports PARALLEL TASKS - via parallel_group detection
+# Supports SERENA MCP - pre-task code discovery
+# Supports PLUGIN SUGGESTIONS - contextual plugin recommendations
+
+set -uo pipefail
+
+#######################################
+# Configuration
+#######################################
+
+HOOK_INPUT=$(cat)
+PROJECT_ROOT=$(echo "$HOOK_INPUT" | jq -r '.cwd // "."' 2>/dev/null || echo ".")
+TRANSCRIPT_PATH=$(echo "$HOOK_INPUT" | jq -r '.transcript_path // ""' 2>/dev/null || echo "")
+
+# Derive session ID from transcript path or use fallback
+if [[ -n "$TRANSCRIPT_PATH" ]]; then
+  SESSION_ID=$(basename "$TRANSCRIPT_PATH" .md 2>/dev/null || echo "default")
+else
+  SESSION_ID="default"
+fi
+
+HARNESS_DIR="${PROJECT_ROOT}/.claude/task-harness"
+HARNESS_STATE="${HARNESS_DIR}/sessions/${SESSION_ID}.json"
+RALPH_STATE="${PROJECT_ROOT}/.claude/ralph-loops/${SESSION_ID}.md"
+
+# Plugin directory (for scripts)
+PLUGIN_DIR="${PLUGIN_DIR:-$(dirname "$(dirname "$0")")}"
+
+#######################################
+# Logging
+#######################################
+
+log() {
+  local level="$1"
+  shift
+  local msg="$*"
+  local timestamp=$(date '+%Y-%m-%d %H:%M:%S')
+  echo "[$timestamp] [$level] $msg" >> "${HARNESS_DIR}/logs/${SESSION_ID}.log" 2>/dev/null || true
+}
+
+# Main Logic
+#######################################
+
+main() {
+  # 1. Check if task harness session exists
+  if [[ ! -f "$HARNESS_STATE" ]]; then
+    # No active task harness - let ralph-loop handle it
+    exit 0
+  fi
+
+  log "INFO" "Stop hook triggered for session: $SESSION_ID"
+
+  # 2. Load harness state
+  local status=$(jq -r '.status // "unknown"' "$HARNESS_STATE" 2>/dev/null)
+
+  if [[ "$status" != "running" ]]; then
+    log "INFO" "Harness not running (status: $status), exiting"
+    exit 0
+  fi
+
+  local current_task_index=$(jq -r '.currentTaskIndex // 0' "$HARNESS_STATE")
+  local total_tasks=$(jq -r '.tasks | length' "$HARNESS_STATE")
+  local current_task_name=$(jq -r ".tasks[$current_task_index].name // \"Task $current_task_index\"" "$HARNESS_STATE")
+  local completion_promise=$(jq -r ".tasks[$current_task_index].completionPromise // \"TASK_COMPLETE\"" "$HARNESS_STATE")
+  local retry_count=$(jq -r ".tasks[$current_task_index].retryCount // 0" "$HARNESS_STATE")
+  local max_retries=$(jq -r '.maxRetries // 2' "$HARNESS_STATE")
+
+  log "INFO" "Current task: $current_task_name (index: $current_task_index, total: $total_tasks)"
+
+  # 3. Check for completion promise in transcript
+  local promise_found=false
+  local blocked_found=false
+
+  if [[ -n "$TRANSCRIPT_PATH" && -f "$TRANSCRIPT_PATH" ]]; then
+    if grep -q "<promise>$completion_promise</promise>" "$TRANSCRIPT_PATH" 2>/dev/null; then
+      promise_found=true
+      log "INFO" "Completion promise found: $completion_promise"
+    fi
+    if grep -q "<promise>BLOCKED</promise>" "$TRANSCRIPT_PATH" 2>/dev/null; then
+      blocked_found=true
+      log "WARN" "BLOCKED promise found"
+    fi
+  fi
+
+  # 4. Handle BLOCKED state (only if completion promise NOT found)
+  # Note: BLOCKED in instructions text should not trigger this
+  if [[ "$blocked_found" == "true" && "$promise_found" == "false" ]]; then
+    log "ERROR" "Task is blocked, halting harness"
+    update_harness_status "blocked" "Task $current_task_name reported BLOCKED"
+    exit 0
+  fi
+
+  # 5. If completion promise found, run validation
+  if [[ "$promise_found" == "true" ]]; then
+    log "INFO" "Running validation for task: $current_task_name"
+
+    if run_validation "$current_task_index"; then
+      log "INFO" "Validation passed for task: $current_task_name"
+
+      # Capture task outputs and context before marking complete
+      capture_task_outputs "$current_task_index"
+      mark_task_complete "$current_task_index"
+
+      # Check if this task is part of a parallel group
+      local parallel_group=$(check_parallel_group "$current_task_index")
+
+      if [[ -n "$parallel_group" ]]; then
+        log "INFO" "Task is part of parallel group: $parallel_group"
+
+        # Check if entire group is complete
+        local group_complete=$(is_parallel_group_complete "$parallel_group")
+
+        if [[ "$group_complete" == "true" ]]; then
+          log "INFO" "Parallel group '$parallel_group' complete"
+          update_parallel_group_status "$parallel_group" "completed"
+
+          # Find next non-parallel task
+          local next_index=$(find_next_non_parallel_task "$((current_task_index + 1))")
+
+          if [[ "$next_index" -eq -1 ]]; then
+            # All tasks complete!
+            log "INFO" "All tasks complete! Finalizing harness."
+            update_harness_status "completed" "All $total_tasks tasks completed successfully"
+            exit 0
+          else
+            log "INFO" "Advancing to sequential task $next_index"
+            advance_to_next_task "$next_index"
+            inject_dynamic_task_prompt "$next_index"
+          fi
+        else
+          # Other tasks in group still running - continue without advancing
+          log "INFO" "Waiting for other tasks in parallel group '$parallel_group'"
+          # Do NOT inject new prompt - let other parallel tasks complete
+          exit 0
+        fi
+      else
+        # Sequential task - normal advancement
+        local next_index=$((current_task_index + 1))
+
+        if [[ $next_index -ge $total_tasks ]]; then
+          # All tasks complete!
+          log "INFO" "All tasks complete! Finalizing harness."
+          update_harness_status "completed" "All $total_tasks tasks completed successfully"
+          # Let ralph-loop exit
+          exit 0
+        else
+          # Check if next task is in a parallel group
+          local next_parallel_group=$(check_parallel_group "$next_index")
+
+          if [[ -n "$next_parallel_group" ]]; then
+            log "INFO" "Next tasks are in parallel group: $next_parallel_group"
+            update_parallel_group_status "$next_parallel_group" "running"
+            # Inject parallel group prompt
+            inject_parallel_group_prompt "$next_parallel_group"
+          else
+            # Advance to next sequential task
+            log "INFO" "Advancing to task $next_index"
+            advance_to_next_task "$next_index"
+            # Block exit, inject new prompt with dynamic planning
+            inject_dynamic_task_prompt "$next_index"
+          fi
+        fi
+      fi
+    else
+      log "WARN" "Validation failed for task: $current_task_name (attempt $((retry_count + 1)))"
+
+      if [[ $retry_count -ge $max_retries ]]; then
+        log "ERROR" "Max retries exceeded for task: $current_task_name"
+        update_harness_status "failed" "Task $current_task_name failed after $max_retries retries"
+        exit 0
+      else
+        # Increment retry count and re-inject with error context
+        increment_retry_count "$current_task_index"
+        inject_retry_prompt "$current_task_index"
+      fi
+    fi
+  else
+    # No completion promise - let ralph-loop continue iterating
+    log "DEBUG" "No completion promise found, continuing iteration"
+    increment_iteration "$current_task_index"
+  fi
+}
+
+#######################################
+# Validation
+#######################################
+
+run_validation() {
+  local task_index=$1
+  local validation_cmd=$(jq -r ".tasks[$task_index].validation.command // \"true\"" "$HARNESS_STATE")
+  local validation_type=$(jq -r ".tasks[$task_index].validation.type // \"exit_code\"" "$HARNESS_STATE")
+
+  if [[ "$validation_cmd" == "true" || "$validation_cmd" == "null" || -z "$validation_cmd" ]]; then
+    # No validation configured - auto-pass
+    return 0
+  fi
+
+  log "INFO" "Running validation command: $validation_cmd"
+
+  local output
+  local exit_code
+
+  cd "$PROJECT_ROOT" 2>/dev/null || true
+  output=$(eval "$validation_cmd" 2>&1) || exit_code=$?
+  exit_code=${exit_code:-0}
+
+  # Save validation result
+  local result_file="${HARNESS_DIR}/validation/task-${task_index}-$(date +%s).json"
+  mkdir -p "${HARNESS_DIR}/validation" 2>/dev/null || true
+
+  jq -n \
+    --arg cmd "$validation_cmd" \
+    --arg output "$output" \
+    --argjson code "$exit_code" \
+    '{
+      command: $cmd,
+      exitCode: $code,
+      output: $output,
+      timestamp: (now | todate),
+      passed: ($code == 0)
+    }' > "$result_file" 2>/dev/null || true
+
+  # Update task with validation result
+  local tmp_file="${HARNESS_STATE}.tmp"
+  jq ".tasks[$task_index].lastValidation = {exitCode: $exit_code, output: \"$output\"}" "$HARNESS_STATE" > "$tmp_file" 2>/dev/null
+  mv "$tmp_file" "$HARNESS_STATE" 2>/dev/null || true
+
+  log "INFO" "Validation exit code: $exit_code"
+  return $exit_code
+}
+
+#######################################
+# Context Capture
+#######################################
+
+capture_task_outputs() {
+  local task_index=$1
+
+  cd "$PROJECT_ROOT" 2>/dev/null || true
+
+  # Capture git changes made during this task
+  local git_diff=""
+  local files_changed=""
+
+  if command -v git &> /dev/null && [[ -d ".git" ]]; then
+    # Get list of changed files
+    files_changed=$(git diff --name-only HEAD~1 2>/dev/null | head -20 || echo "")
+
+    # Get abbreviated diff (first 100 lines)
+    git_diff=$(git diff HEAD~1 --stat 2>/dev/null | head -30 || echo "")
+  fi
+
+  # Store context in state
+  local tmp_file="${HARNESS_STATE}.tmp"
+  jq ".tasks[$task_index].context = {
+    filesChanged: \"$files_changed\",
+    gitDiffSummary: \"$git_diff\"
+  }" "$HARNESS_STATE" > "$tmp_file" 2>/dev/null
+  mv "$tmp_file" "$HARNESS_STATE" 2>/dev/null || true
+
+  log "INFO" "Captured context for task $task_index"
+}
+
+#######################################
+# State Updates
+#######################################
+
+mark_task_complete() {
+  local task_index=$1
+  local timestamp=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+
+  local tmp_file="${HARNESS_STATE}.tmp"
+  jq ".tasks[$task_index].status = \"complete\" | .tasks[$task_index].completedAt = \"$timestamp\"" "$HARNESS_STATE" > "$tmp_file" 2>/dev/null
+  mv "$tmp_file" "$HARNESS_STATE" 2>/dev/null || true
+
+  log "INFO" "Marked task $task_index as complete"
+}
+
+advance_to_next_task() {
+  local next_index=$1
+  local timestamp=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+
+  local tmp_file="${HARNESS_STATE}.tmp"
+  jq ".currentTaskIndex = $next_index | .tasks[$next_index].status = \"in_progress\" | .tasks[$next_index].startedAt = \"$timestamp\"" "$HARNESS_STATE" > "$tmp_file" 2>/dev/null
+  mv "$tmp_file" "$HARNESS_STATE" 2>/dev/null || true
+
+  log "INFO" "Advanced to task $next_index"
+}
+
+increment_retry_count() {
+  local task_index=$1
+  local current_retry=$(jq -r ".tasks[$task_index].retryCount // 0" "$HARNESS_STATE")
+  local new_retry=$((current_retry + 1))
+
+  local tmp_file="${HARNESS_STATE}.tmp"
+  jq ".tasks[$task_index].retryCount = $new_retry" "$HARNESS_STATE" > "$tmp_file" 2>/dev/null
+  mv "$tmp_file" "$HARNESS_STATE" 2>/dev/null || true
+
+  log "INFO" "Incremented retry count to $new_retry for task $task_index"
+}
+
+increment_iteration() {
+  local task_index=$1
+  local current_iter=$(jq -r ".tasks[$task_index].iteration // 0" "$HARNESS_STATE")
+  local new_iter=$((current_iter + 1))
+
+  local tmp_file="${HARNESS_STATE}.tmp"
+  jq ".tasks[$task_index].iteration = $new_iter" "$HARNESS_STATE" > "$tmp_file" 2>/dev/null
+  mv "$tmp_file" "$HARNESS_STATE" 2>/dev/null || true
+}
+
+update_harness_status() {
+  local new_status=$1
+  local message=$2
+  local timestamp=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+
+  local tmp_file="${HARNESS_STATE}.tmp"
+  jq ".status = \"$new_status\" | .completedAt = \"$timestamp\" | .finalMessage = \"$message\"" "$HARNESS_STATE" > "$tmp_file" 2>/dev/null
+  mv "$tmp_file" "$HARNESS_STATE" 2>/dev/null || true
+
+  log "INFO" "Updated harness status to: $new_status ($message)"
+}
+
+#######################################
+# Parallel Group Prompt Injection
+#######################################
+
+inject_parallel_group_prompt() {
+  local group_name=$1
+
+  log "INFO" "Injecting parallel group prompt for: $group_name"
+
+  # Call parallel executor script
+  local executor_script="${PLUGIN_DIR}/scripts/parallel-executor.sh"
+  if [[ ! -f "$executor_script" ]]; then
+    log "ERROR" "Parallel executor script not found: $executor_script"
+    return
+  fi
+
+  cd "$PROJECT_ROOT" 2>/dev/null || true
+  local executor_output
+  executor_output=$("$executor_script" "$SESSION_ID" "$group_name" 2>/dev/null) || true
+
+  if [[ -z "$executor_output" || "$executor_output" == *"ERROR"* ]]; then
+    log "ERROR" "Failed to generate parallel group prompt"
+    return
+  fi
+
+  # Extract task count
+  local task_count=$(echo "$executor_output" | grep "^TASK_COUNT:" | cut -d: -f2)
+
+  # Build the prompt for parallel execution
+  if [[ -f "$RALPH_STATE" ]]; then
+    local parallel_prompt="# Parallel Task Group: $group_name
+
+## Overview
+
+This group contains **$task_count tasks** that should execute **concurrently**.
+Use the Task tool with \`run_in_background: true\` to launch parallel agents.
+
+## Execution Instructions
+
+1. **Launch all tasks in parallel** using the Task tool
+2. **Each task runs independently** - no coordination needed
+3. **Monitor completion** - all tasks must complete for group to finish
+4. **Signal completion** when ALL tasks output their completion promise
+
+## Tasks to Execute
+
+"
+
+    # Parse and add each task prompt
+    local in_prompt=false
+    local current_task=""
+    local task_prompts=""
+
+    while IFS= read -r line; do
+      if [[ "$line" == "PARALLEL_TASK:"* ]]; then
+        current_task="${line#PARALLEL_TASK:}"
+        in_prompt=false
+      elif [[ "$line" == "PROMPT_START" ]]; then
+        in_prompt=true
+        task_prompts+="
+### Task: $current_task
+\`\`\`
+"
+      elif [[ "$line" == "PROMPT_END" ]]; then
+        in_prompt=false
+        task_prompts+="\`\`\`
+"
+      elif [[ "$in_prompt" == "true" ]]; then
+        task_prompts+="$line
+"
+      fi
+    done <<< "$executor_output"
+
+    parallel_prompt+="$task_prompts
+
+---
+
+## Completion
+
+When ALL $task_count tasks have completed successfully, the harness will advance.
+Each task must output its own completion promise.
+
+If any task is blocked, output:
+\`\`\`
+<promise>BLOCKED</promise>
+\`\`\`"
+
+    echo "$parallel_prompt" > "$RALPH_STATE" 2>/dev/null || true
+    log "INFO" "Injected parallel group prompt for: $group_name"
+  fi
+}
+
+#######################################
+# Dynamic Prompt Building
+#######################################
+
+build_previous_work_context() {
+  local task_index=$1
+  local context=""
+
+  # Build context from ALL previous completed tasks
+  for ((i=0; i<task_index; i++)); do
+    local prev_name=$(jq -r ".tasks[$i].name // \"Task $i\"" "$HARNESS_STATE")
+    local prev_status=$(jq -r ".tasks[$i].status // \"unknown\"" "$HARNESS_STATE")
+    local prev_objective=$(jq -r ".tasks[$i].objective // \"\"" "$HARNESS_STATE")
+    local prev_files=$(jq -r ".tasks[$i].context.filesChanged // \"\"" "$HARNESS_STATE")
+    local prev_git=$(jq -r ".tasks[$i].context.gitDiffSummary // \"\"" "$HARNESS_STATE")
+
+    context+="### Task: $prev_name
+**Status**: $prev_status
+**Objective**: $prev_objective
+"
+
+    if [[ -n "$prev_files" && "$prev_files" != "null" ]]; then
+      context+="**Files Changed**:
+\`\`\`
+$prev_files
+\`\`\`
+"
+    fi
+
+    if [[ -n "$prev_git" && "$prev_git" != "null" ]]; then
+      context+="**Changes Summary**:
+\`\`\`
+$prev_git
+\`\`\`
+"
+    fi
+
+    context+="
+---
+
+"
+  done
+
+  echo "$context"
+}
+
+inject_dynamic_task_prompt() {
+  local task_index=$1
+
+  local task_name=$(jq -r ".tasks[$task_index].name // \"Task $task_index\"" "$HARNESS_STATE")
+  local task_objective=$(jq -r ".tasks[$task_index].objective // .tasks[$task_index].prompt // \"Complete this task\"" "$HARNESS_STATE")
+  local completion_promise=$(jq -r ".tasks[$task_index].completionPromise // \"TASK_COMPLETE\"" "$HARNESS_STATE")
+  local total_tasks=$(jq -r '.tasks | length' "$HARNESS_STATE")
+
+  # Get constraints (as JSON then format)
+  local constraints_must_use=$(jq -r ".tasks[$task_index].constraints.must_use // [] | if length > 0 then \"- \" + (. | join(\"\n- \")) else \"None specified\" end" "$HARNESS_STATE")
+  local constraints_must_not=$(jq -r ".tasks[$task_index].constraints.must_not_use // [] | if length > 0 then \"- \" + (. | join(\"\n- \")) else \"None specified\" end" "$HARNESS_STATE")
+  local constraints_scope=$(jq -r ".tasks[$task_index].constraints.scope // \"No scope restrictions\"" "$HARNESS_STATE")
+
+  # Get hints
+  local hints_approach=$(jq -r ".tasks[$task_index].hints.suggested_approach // \"\"" "$HARNESS_STATE")
+  local hints_files=$(jq -r ".tasks[$task_index].hints.relevant_files // [] | if length > 0 then \"- \" + (. | join(\"\n- \")) else \"\" end" "$HARNESS_STATE")
+  local hints_examples=$(jq -r ".tasks[$task_index].hints.similar_examples // [] | if length > 0 then \"- \" + (. | join(\"\n- \")) else \"\" end" "$HARNESS_STATE")
+
+  # Get success criteria
+  local success_files=$(jq -r ".tasks[$task_index].success_criteria.required_files // [] | if length > 0 then \"- \" + (. | join(\"\n- \")) else \"None specified\" end" "$HARNESS_STATE")
+  local success_changes=$(jq -r ".tasks[$task_index].success_criteria.required_changes // [] | if length > 0 then \"- \" + (. | join(\"\n- \")) else \"None specified\" end" "$HARNESS_STATE")
+  local success_validation=$(jq -r ".tasks[$task_index].success_criteria.validation_command // .tasks[$task_index].validation.command // \"None\"" "$HARNESS_STATE")
+
+  # Build previous work context
+  local previous_context=""
+  if [[ $task_index -gt 0 ]]; then
+    previous_context=$(build_previous_work_context "$task_index")
+  fi
+
+  # Get Serena MCP context (if configured)
+  local serena_context=""
+  local serena_output=$(get_serena_context "$task_index")
+  if [[ -n "$serena_output" ]]; then
+    serena_context=$(format_serena_for_prompt "$serena_output")
+  fi
+
+  # Get plugin suggestions
+  local plugin_suggestions=""
+  local suggest_output=$(get_plugin_suggestions "$task_index")
+  if [[ -n "$suggest_output" ]]; then
+    plugin_suggestions=$(format_plugins_for_prompt "$suggest_output")
+  fi
+
+  # Build the dynamic prompt
+  if [[ -f "$RALPH_STATE" ]]; then
+    local dynamic_prompt="# Task Harness [$((task_index + 1))/$total_tasks]: $task_name
+
+## Objective
+
+$task_objective
+
+## Constraints
+
+**Must Use:**
+$constraints_must_use
+
+**Must Not Use:**
+$constraints_must_not
+
+**Scope:**
+$constraints_scope"
+
+    # Add hints if present
+    if [[ -n "$hints_approach" && "$hints_approach" != "null" ]] || [[ -n "$hints_files" ]] || [[ -n "$hints_examples" ]]; then
+      dynamic_prompt+="
+
+## Hints"
+
+      if [[ -n "$hints_approach" && "$hints_approach" != "null" ]]; then
+        dynamic_prompt+="
+
+**Suggested Approach:**
+$hints_approach"
+      fi
+
+      if [[ -n "$hints_files" ]]; then
+        dynamic_prompt+="
+
+**Relevant Files:**
+$hints_files"
+      fi
+
+      if [[ -n "$hints_examples" ]]; then
+        dynamic_prompt+="
+
+**Similar Examples:**
+$hints_examples"
+      fi
+    fi
+
+    # Add previous work context if this isn't the first task
+    if [[ -n "$previous_context" ]]; then
+      dynamic_prompt+="
+
+## Previous Work Context
+
+The following tasks have been completed. Use this context if helpful for your planning.
+
+$previous_context"
+    fi
+
+    # Add Serena MCP context (if available)
+    if [[ -n "$serena_context" ]]; then
+      dynamic_prompt+="$serena_context"
+    fi
+
+    # Add plugin suggestions (if available)
+    if [[ -n "$plugin_suggestions" ]]; then
+      dynamic_prompt+="$plugin_suggestions"
+    fi
+
+    dynamic_prompt+="
+
+## Success Criteria
+
+**Required Files:**
+$success_files
+
+**Required Changes:**
+$success_changes
+
+**Validation Command:**
+\`$success_validation\`
+
+---
+
+## Your Task
+
+1. **Plan your approach** - Analyze the objective and decide HOW to accomplish it
+2. **Execute your plan** - Implement the solution step by step
+3. **Verify success criteria** - Ensure all criteria are met before completing
+4. **Signal completion** - Output the completion promise when done
+
+You are planning this task **in isolation**. Use previous work context if helpful,
+but make your own decisions about the best approach.
+
+---
+
+## Completion Instructions
+
+When this task is complete and ALL success criteria are met, output exactly:
+\`\`\`
+<promise>$completion_promise</promise>
+\`\`\`
+
+If you are blocked and cannot proceed, output:
+\`\`\`
+<promise>BLOCKED</promise>
+\`\`\`"
+
+    # Update the ralph-loop prompt file
+    echo "$dynamic_prompt" > "$RALPH_STATE" 2>/dev/null || true
+    log "INFO" "Injected dynamic planning prompt for task: $task_name"
+  fi
+}
+
+inject_retry_prompt() {
+  local task_index=$1
+
+  local task_name=$(jq -r ".tasks[$task_index].name // \"Task $task_index\"" "$HARNESS_STATE")
+  local task_objective=$(jq -r ".tasks[$task_index].objective // .tasks[$task_index].prompt // \"Complete this task\"" "$HARNESS_STATE")
+  local completion_promise=$(jq -r ".tasks[$task_index].completionPromise // \"TASK_COMPLETE\"" "$HARNESS_STATE")
+  local retry_count=$(jq -r ".tasks[$task_index].retryCount // 0" "$HARNESS_STATE")
+  local max_retries=$(jq -r '.maxRetries // 2' "$HARNESS_STATE")
+  local last_error=$(jq -r ".tasks[$task_index].lastValidation.output // \"Unknown error\"" "$HARNESS_STATE")
+
+  if [[ -f "$RALPH_STATE" ]]; then
+    local retry_prompt="# Task Harness: $task_name (RETRY $retry_count/$max_retries)
+
+## ⚠️ Previous Attempt Failed
+
+The validation command failed with:
+\`\`\`
+$last_error
+\`\`\`
+
+Please analyze what went wrong and fix the issues.
+
+---
+
+## Original Objective
+
+$task_objective
+
+---
+
+## Your Task
+
+1. **Analyze the failure** - Understand what went wrong
+2. **Plan your fix** - Decide how to address the issue
+3. **Implement the fix** - Make the necessary changes
+4. **Verify it works** - Test before signaling completion
+
+---
+
+## Completion Instructions
+
+When this task is complete, output exactly:
+\`\`\`
+<promise>$completion_promise</promise>
+\`\`\`
+
+If you are blocked and cannot proceed, output:
+\`\`\`
+<promise>BLOCKED</promise>
+\`\`\`"
+
+    echo "$retry_prompt" > "$RALPH_STATE" 2>/dev/null || true
+    log "INFO" "Injected retry prompt for task: $task_name (retry $retry_count)"
+  fi
+}
+
+#######################################
+# Entry Point
+#######################################
+
+main "$@"

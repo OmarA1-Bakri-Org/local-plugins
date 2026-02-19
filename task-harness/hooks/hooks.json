@@ -1,0 +1,21 @@
+{
+  "hooks": {},
+  "metadata": {
+    "version": "3.0.2",
+    "description": "Task Harness stop hook configuration (DISABLED)",
+    "note": "Hooks disabled - matcher not scoping correctly and $CLAUDE_PLUGIN_DIR not resolving on Windows. Re-enable when task-harness is actively used.",
+    "original_config": {
+      "Stop": [
+        {
+          "matcher": "task-harness",
+          "hooks": [
+            {
+              "type": "command", 
+              "command": "bash \"$CLAUDE_PLUGIN_DIR/hooks/task-harness-stop-hook.sh\""
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

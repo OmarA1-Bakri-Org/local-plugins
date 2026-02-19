@@ -1,0 +1,78 @@
+{
+  "name": "local-plugins",
+  "description": "Omar's local custom plugins",
+  "owner": {
+    "name": "Omar Al-Bakri",
+    "email": "omar@rtgs.global"
+  },
+  "plugins": [
+    {
+      "name": "agent-browser",
+      "description": "Fast browser automation CLI for AI agents - navigate, interact, screenshot, and extract data from web pages",
+      "author": {
+        "name": "Anthropic / Vercel Labs",
+        "url": "https://github.com/vercel-labs/agent-browser"
+      },
+      "source": "./agent-browser",
+      "category": "browser-automation"
+    },
+    {
+      "name": "feature-todo",
+      "description": "Feature implementation workflow with Serena MCP, Ralph Wiggum loops, and anti-duplication checks",
+      "author": {
+        "name": "Omar Al-Bakri",
+        "email": "omar@rtgs.global"
+      },
+      "source": "./feature-todo",
+      "category": "development"
+    },
+    {
+      "name": "task-harness",
+      "description": "Sequential task execution harness for development workflows",
+      "author": {
+        "name": "RTGS Sales Automation"
+      },
+      "source": "./task-harness",
+      "category": "development"
+    },
+    {
+      "name": "lsp-servers",
+      "description": "Language Server Protocol configuration for TypeScript, JavaScript, and Python",
+      "author": {
+        "name": "Omar Al-Bakri",
+        "email": "omar@rtgs.global"
+      },
+      "source": "./lsp-servers",
+      "category": "development"
+    },
+    {
+      "name": "task-router",
+      "description": "Intelligent task analysis and plugin recommendation system",
+      "author": {
+        "name": "Claude Code Community"
+      },
+      "source": "./task-router",
+      "category": "development"
+    },
+    {
+      "name": "linkedin-inbox-autopilot",
+      "description": "Triages Omar's LinkedIn messaging inbox for RTGS.global - reads unread conversations, classifies senders, drafts intelligent replies aimed at booking qualified ASIAPAC meetings",
+      "author": {
+        "name": "Omar Al-Bakri",
+        "email": "omar@rtgs.global"
+      },
+      "source": "./linkedin-inbox-autopilot",
+      "category": "sales-automation"
+    },
+    {
+      "name": "outlook-inbox-autopilot",
+      "description": "Triages Omar's Outlook inbox for RTGS.global - fetches unread emails, classifies them, moves noise to triage folders, drafts intelligent replies, sends Telegram summary alerts",
+      "author": {
+        "name": "Omar Al-Bakri",
+        "email": "omar@rtgs.global"
+      },
+      "source": "./outlook-inbox-autopilot",
+      "category": "sales-automation"
+    }
+  ]
+}

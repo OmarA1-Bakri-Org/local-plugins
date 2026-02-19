@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(dir \"C:\\\\Users\\\\albak\\\\.claude\\\\plugins\\\\local-plugins\\\\task-harness\")",
+      "Bash(xargs:*)",
+      "Bash(bash:*)"
+    ]
+  }
+}

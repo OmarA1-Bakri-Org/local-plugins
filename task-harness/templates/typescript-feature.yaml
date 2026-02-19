@@ -1,0 +1,92 @@
+# Task Harness Template: TypeScript Feature Development
+# Use this template for new features in TypeScript/JavaScript projects
+
+harness:
+  metadata:
+    name: "TypeScript Feature Tasks"
+    description: "Feature development tasks with full quality gates"
+    version: "3.0"
+
+  global_config:
+    workflow: "plan-and-execute"
+    max_iterations_per_task: 20
+
+    retry_policy:
+      max_retries: 2
+
+    on_task_complete:
+      auto_commit: true
+      commit_message_template: "feat({task_id}): {task_name}"
+
+  tasks:
+    - id: "feat-001"
+      name: "Implement Core Feature"
+      phase: "implementation"
+
+      objective: |
+        [REPLACE: Describe what the feature should accomplish]
+
+        Requirements:
+        - [REPLACE: List specific requirements]
+        - [REPLACE: Add acceptance criteria]
+
+      constraints:
+        must_use:
+          - TypeScript strict mode
+          - Existing project patterns
+        must_not_use:
+          - any type (use unknown if needed)
+        scope: "src/"
+
+      hints:
+        suggested_approach: |
+          1. Create types/interfaces first
+          2. Implement core logic
+          3. Add error handling
+          4. Write unit tests
+        relevant_files:
+          - "src/types/"
+          - "src/utils/"
+
+      success_criteria:
+        required_files:
+          - "src/features/[feature-name]/index.ts"
+        tests_must_pass:
+          command: "npm test -- --coverage"
+          timeout_seconds: 300
+        lint:
+          command: "npm run lint"
+          timeout_seconds: 120
+        typecheck:
+          command: "npx tsc --noEmit"
+          timeout_seconds: 180
+
+      completion_detection:
+        method: "promise"
+        promise_text: "FEAT_001_COMPLETE"
+
+    - id: "feat-002"
+      name: "Add Tests and Documentation"
+      phase: "testing"
+      depends_on:
+        - "feat-001"
+
+      objective: |
+        Add comprehensive tests and documentation for the feature.
+
+        Requirements:
+        - Unit tests with >80% coverage
+        - Integration tests for main flows
+        - JSDoc comments on public APIs
+
+      success_criteria:
+        tests_must_pass:
+          command: "npm test -- --coverage --coverageThreshold='{\"global\":{\"lines\":80}}'"
+          timeout_seconds: 300
+        lint:
+          command: "npm run lint"
+          timeout_seconds: 120
+
+      completion_detection:
+        method: "promise"
+        promise_text: "FEAT_002_COMPLETE"

@@ -1,0 +1,17 @@
+{
+  "name": "task-router",
+  "version": "2.0.0",
+  "description": "Intelligent task analysis and plugin recommendation system - analyzes your task and recommends the best plugins, skills, and agents to use",
+  "author": {
+    "name": "Claude Code Community",
+    "email": "community@claude-code.dev"
+  },
+  "license": "MIT",
+  "keywords": [
+    "task-router",
+    "plugin-selector",
+    "workflow-optimizer",
+    "automation",
+    "recommendations"
+  ]
+}

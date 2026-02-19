@@ -1,0 +1,33 @@
+{
+  "name": "agent-browser",
+  "version": "0.6.0",
+  "description": "Fast browser automation CLI for AI agents - navigate, interact, screenshot, and extract data from web pages",
+  "author": {
+    "name": "Anthropic / Vercel Labs",
+    "url": "https://github.com/vercel-labs/agent-browser"
+  },
+  "license": "MIT",
+  "keywords": [
+    "browser-automation",
+    "web-testing",
+    "screenshots",
+    "form-filling",
+    "web-scraping",
+    "playwright",
+    "headless-browser",
+    "ui-testing"
+  ],
+  "capabilities": {
+    "browser_navigation": true,
+    "element_interaction": true,
+    "screenshots": true,
+    "video_recording": true,
+    "network_interception": true,
+    "accessibility_tree": true,
+    "multi_session": true
+  },
+  "requirements": {
+    "agent-browser": ">=0.6.0",
+    "AGENT_BROWSER_HOME": "C:\\Users\\albak\\agent-browser"
+  }
+}

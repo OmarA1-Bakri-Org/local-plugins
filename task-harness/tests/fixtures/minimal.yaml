@@ -1,0 +1,11 @@
+harness:
+  metadata:
+    name: minimal-test-harness
+  global_config:
+    max_retries: 2
+  tasks:
+    - id: task-1
+      name: Single Task
+      objective: Complete a single task for testing
+      completion_detection:
+        promise_text: TASK_COMPLETE

@@ -1,0 +1,5 @@
+{
+  "name": "lsp-servers",
+  "version": "1.0.0",
+  "description": "Language Server Protocol configuration for TypeScript, JavaScript, and Python"
+}

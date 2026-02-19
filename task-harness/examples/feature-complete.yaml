@@ -1,0 +1,228 @@
+# Task Harness Example: Implement Authentication Feature
+# This example demonstrates the DYNAMIC PLANNING approach
+# - Define WHAT (objectives), not HOW (detailed steps)
+# - Claude plans each task in isolation
+# - Previous work context flows forward if needed
+
+harness:
+  metadata:
+    name: "implement-auth-feature"
+    description: "Complete authentication feature from planning to testing"
+    version: "1.0.0"
+
+  global_config:
+    max_iterations_per_task: 25
+    retry_policy:
+      max_retries: 2
+      backoff_strategy: exponential
+      base_delay_seconds: 30
+    context_inheritance:
+      git_state: true
+      file_changes: true
+      outputs: true
+
+  tasks:
+    # Task 1: Planning - No dependencies, starts fresh
+    - id: "plan-auth"
+      name: "Design Authentication System"
+      phase: "planning"
+
+      objective: |
+        Create a comprehensive design document for user authentication.
+        The document should cover database schema, API endpoints,
+        security considerations, and how it integrates with existing code.
+
+      constraints:
+        must_use:
+          - "JWT tokens for session management"
+          - "argon2 for password hashing"
+          - "existing code patterns in the codebase"
+        must_not_use:
+          - "session cookies"
+          - "plain text password storage"
+          - "MD5 or SHA1 for passwords"
+        scope: "Design only - do not implement code yet"
+
+      hints:
+        suggested_approach: |
+          1. Explore existing models and routes to understand patterns
+          2. Research security best practices for auth
+          3. Create the design document with clear sections
+        relevant_files:
+          - "src/models/*.js"
+          - "src/routes/*.js"
+          - "src/middleware/*.js"
+        similar_examples:
+          - "Look at SessionService.js for existing session patterns"
+
+      success_criteria:
+        required_files:
+          - "docs/auth-design.md"
+
+      completion_detection:
+        method: "promise"
+        promise_text: "DESIGN_COMPLETE"
+
+      outputs:
+        - name: "design_doc"
+          type: "file"
+          pattern: "docs/auth-design.md"
+
+      max_iterations: 15
+
+    # Task 2: User Model - Depends on design being complete
+    - id: "implement-user-model"
+      name: "Implement User Model & Migration"
+      phase: "implementation"
+      depends_on: ["plan-auth"]
+
+      objective: |
+        Create the User model and database migration based on the
+        design document from the previous task.
+
+      constraints:
+        must_use:
+          - "Sequelize ORM"
+          - "existing model patterns"
+        scope: "Only User model and migration - not routes or middleware"
+
+      hints:
+        relevant_files:
+          - "src/models/Contact.js"  # Reference for model pattern
+          - "src/db/migrations/*.js"  # Reference for migration pattern
+
+      success_criteria:
+        required_files:
+          - "src/models/User.js"
+        required_changes:
+          - "class User extends Model"
+          - "password_hash"
+        validation_command: "npm run db:migrate -- --dry-run 2>&1 | grep -v 'error' || true"
+
+      completion_detection:
+        method: "hybrid"
+        promise_text: "MODEL_COMPLETE"
+        validation_command: "npm run db:migrate -- --dry-run 2>&1 | grep -v 'error' || true"
+
+      max_iterations: 20
+
+    # Task 3: Auth Routes - Depends on model
+    - id: "implement-auth-routes"
+      name: "Implement Authentication Routes"
+      phase: "implementation"
+      depends_on: ["implement-user-model"]
+
+      objective: |
+        Create authentication API endpoints:
+        - POST /api/auth/register - User registration
+        - POST /api/auth/login - Login and return JWT
+        - POST /api/auth/logout - Logout (optional token invalidation)
+        - GET /api/auth/me - Get current authenticated user
+
+      constraints:
+        must_use:
+          - "Zod validation schemas"
+          - "JWT for tokens"
+          - "existing route patterns"
+        must_not_use:
+          - "session-based auth"
+
+      hints:
+        relevant_files:
+          - "src/routes/contacts.js"  # Route pattern reference
+          - "src/middleware/auth.js"  # Auth middleware if exists
+
+      success_criteria:
+        required_files:
+          - "src/routes/auth.js"
+        required_changes:
+          - "router.post.*register"
+          - "router.post.*login"
+          - "router.get.*me"
+        validation_command: "grep -q 'router.post' src/routes/auth.js 2>/dev/null && echo 'Routes found' || echo 'No routes'"
+
+      completion_detection:
+        method: "hybrid"
+        promise_text: "ROUTES_COMPLETE"
+        validation_command: "grep -q 'router.post' src/routes/auth.js 2>/dev/null"
+
+      max_iterations: 25
+
+      on_failure:
+        action: "retry"
+        max_retries: 2
+
+    # Task 4: Tests - Depends on routes
+    - id: "write-auth-tests"
+      name: "Write Authentication Tests"
+      phase: "testing"
+      depends_on: ["implement-auth-routes"]
+
+      objective: |
+        Write comprehensive tests for the authentication system.
+        Cover both success cases and error cases for all endpoints.
+
+      constraints:
+        must_use:
+          - "Jest test framework"
+          - "existing test patterns"
+          - "supertest for API testing"
+
+      hints:
+        relevant_files:
+          - "tests/*.test.js"  # Existing test patterns
+        suggested_approach: |
+          1. Test user registration (valid data, duplicate email, validation errors)
+          2. Test login (valid credentials, invalid password, nonexistent user)
+          3. Test protected routes (with token, without token, expired token)
+          4. Test logout if implemented
+
+      success_criteria:
+        required_files:
+          - "tests/auth.test.js"
+        tests_must_pass:
+          command: "npm test -- --testPathPattern=auth --passWithNoTests"
+
+      completion_detection:
+        method: "validation"
+        validation_command: "npm test -- --testPathPattern=auth --passWithNoTests 2>&1 | tail -5"
+
+      max_iterations: 30
+
+      on_failure:
+        action: "halt"
+
+    # Task 5: Documentation - Depends on tests passing
+    - id: "update-docs"
+      name: "Update API Documentation"
+      phase: "documentation"
+      depends_on: ["write-auth-tests"]
+
+      objective: |
+        Update the API documentation to include the new authentication
+        endpoints with examples and usage instructions.
+
+      constraints:
+        scope: "Documentation only - do not modify code"
+
+      hints:
+        relevant_files:
+          - "docs/api/*.md"  # Existing API docs
+        suggested_approach: |
+          1. Document each endpoint (method, path, body, response)
+          2. Include example curl commands
+          3. Document error responses
+          4. Add authentication flow overview
+
+      success_criteria:
+        required_files:
+          - "docs/api/auth.md"
+        required_changes:
+          - "POST /api/auth/register"
+          - "POST /api/auth/login"
+
+      completion_detection:
+        method: "promise"
+        promise_text: "DOCS_COMPLETE"
+
+      max_iterations: 10

@@ -1,0 +1,20 @@
+{
+  "name": "outlook-inbox-autopilot",
+  "version": "1.0.0",
+  "description": "Triages Omar's Outlook inbox for RTGS.global - fetches unread emails, classifies them, moves noise to triage folders, drafts intelligent replies, sends Telegram summary alerts",
+  "author": {
+    "name": "Omar Al-Bakri",
+    "email": "omar@rtgs.global"
+  },
+  "license": "UNLICENSED",
+  "keywords": [
+    "outlook",
+    "email",
+    "inbox",
+    "autopilot",
+    "sales-automation",
+    "outreach",
+    "ASIAPAC",
+    "telegram"
+  ]
+}
